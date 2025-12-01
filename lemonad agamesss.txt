@@ -1,0 +1,849 @@
+import React,
+{ useState, useEffect, useRef
+} from 'react';
+import { ShoppingCart, Play, RefreshCw, DollarSign, CloudRain, Sun, Cloud, ThermometerSun, AlertCircle, TrendingUp, TrendingDown, Coffee, GlassWater, IceCream, Zap, Award, Megaphone, ArrowUpCircle, Lock, Unlock, CheckCircle, XCircle } from 'lucide-react';
+
+const MAX_DAYS = 30;
+
+// Game Constants
+const BASE_PRICES = {
+  lemons: 1.50, // per batch of 10
+  sugar: 1.00,  // per batch of 10
+  ice: 2.00,    // per batch of 50
+  cups: 1.30    // per batch of 25
+};
+
+const BATCH_SIZES = {
+  lemons: 10,
+  sugar: 10,
+  ice: 50,
+  cups: 25
+};
+
+// --- UPGRADE TREE DATA ---
+const UPGRADE_TREE = [
+  // --- MARKETING PATH (Increase Max Price Willingness) ---
+  { id: 'sign', name: 'Cardboard Sign', cost: 15.00, type: 'marketing', parent: null, effect: 'price_10', desc: 'Customers pay 10% more.' },
+  { id: 'mascot', name: 'Dancing Mascot', cost: 40.00, type: 'marketing', parent: 'sign', effect: 'price_15', desc: 'Customers pay +15% more.' },
+  { id: 'radio', name: 'Radio Jingle', cost: 100.00, type: 'marketing', parent: 'mascot', effect: 'price_20', desc: 'Customers pay +20% more.' },
+  { id: 'influencer', name: 'Local Influencer', cost: 250.00, type: 'marketing', parent: 'radio', effect: 'price_25', desc: 'Customers pay +25% more.' },
+  { id: 'superbowl', name: 'Super Bowl Ad', cost: 1000.00, type: 'marketing', parent: 'influencer', effect: 'price_50', desc: 'Customers pay +50% more!' },
+
+  // --- QUALITY PATH (Increase Satisfaction / Forgiveness) ---
+  { id: 'filter', name: 'Water Filter', cost: 20.00, type: 'quality', parent: null, effect: 'sat_1', desc: 'Slightly happier customers.' },
+  { id: 'organic', name: 'Organic Lemons', cost: 50.00, type: 'quality', parent: 'filter', effect: 'tolerate_sour', desc: 'Customers tolerate sourness better.' },
+  { id: 'premium_sugar', name: 'Cane Sugar', cost: 120.00, type: 'quality', parent: 'organic', effect: 'tolerate_sweet', desc: 'Customers tolerate sweetness issues.' },
+  { id: 'magic_ice', name: 'Slow-Melt Ice', cost: 300.00, type: 'quality', parent: 'premium_sugar', effect: 'ice_eff', desc: 'Uses 1 less ice cube per cup.' },
+  { id: 'secret', name: 'Secret Formula', cost: 800.00, type: 'quality', parent: 'magic_ice', effect: 'sat_max', desc: 'Perfect satisfaction guaranteed.' },
+
+  // --- EFFICIENCY / SPONSOR PATH (Discounts & Passive Income) ---
+  { id: 'tip_jar', name: 'Tip Jar', cost: 10.00, type: 'efficiency', parent: null, effect: 'tips', desc: '10% chance for $0.50 tip.' },
+  { id: 'bulk', name: 'Bulk Buyer', cost: 60.00, type: 'efficiency', parent: 'tip_jar', effect: 'cost_10', desc: 'Supplies cost 10% less.' },
+  { id: 'sponsor_local', name: 'Local Sponsor', cost: 150.00, type: 'efficiency', parent: 'bulk', effect: 'passive_10', desc: '+$10.00 funding every evening.' },
+  { id: 'wholesaler', name: 'Wholesale License', cost: 400.00, type: 'efficiency', parent: 'sponsor_local', effect: 'cost_20', desc: 'Supplies cost another 20% less.' },
+  { id: 'sponsor_corp', name: 'Corporate Sponsor', cost: 1200.00, type: 'efficiency', parent: 'wholesaler', effect: 'passive_50', desc: '+$50.00 funding every evening.' },
+];
+
+// Weather definitions
+const WEATHER_TYPES = [
+  { name: 'Sunny', multiplier: 1.2, icon: <Sun className="w-8 h-8 text-yellow-500" />, desc: 'Great day for lemonade!' },
+  { name: 'Hot', multiplier: 1.5, icon: <ThermometerSun className="w-8 h-8 text-orange-600" />, desc: 'Sales will be booming!' },
+  { name: 'Cloudy', multiplier: 0.8, icon: <Cloud className="w-8 h-8 text-gray-400" />, desc: 'A bit gloomy, sales might dip.' },
+  { name: 'Rainy', multiplier: 0.5, icon: <CloudRain className="w-8 h-8 text-blue-400" />, desc: 'People are staying inside.' }
+];
+
+const App = () => {
+  // --- STATE ---
+  const [phase, setPhase] = useState('morning'); // morning, shopping, planning, upgrades, active, evening, bankruptcy, victory
+  const [day, setDay] = useState(1);
+  const [money, setMoney] = useState(20.00);
+  const [weather, setWeather] = useState(WEATHER_TYPES[0]);
+  const [unlockedUpgrades, setUnlockedUpgrades] = useState([]); // Array of IDs
+  
+  // Inventory
+  const [inventory, setInventory] = useState({
+    lemons: 0,
+    sugar: 0,
+    ice: 0,
+    cups: 0
+  });
+
+  // Today's Strategy
+  const [recipe, setRecipe] = useState({
+    lemonsPerPitcher: 4,
+    sugarPerPitcher: 4,
+    icePerCup: 3
+  });
+  const [pricePerCup, setPricePerCup] = useState(0.25);
+
+  // Simulation State
+  const [simTime, setSimTime] = useState(0); // 0 to 100
+  const [dailyStats, setDailyStats] = useState({
+    customers: 0,
+    sold: 0,
+    revenue: 0,
+    missed: 0,
+    tips: 0,
+    feedback: []
+  });
+  const [pitcherLeft, setPitcherLeft] = useState(0); // Cups left in current pitcher
+
+  // FIX: Use a ref to access latest state inside the interval to prevent stale closure bugs
+  const stateRef = useRef({ inventory, recipe, pitcherLeft, money, dailyStats, weather, pricePerCup, unlockedUpgrades });
+  stateRef.current = { inventory, recipe, pitcherLeft, money, dailyStats, weather, pricePerCup, unlockedUpgrades };
+
+  // Helper: Format Currency
+  const fmt = (num) => `$${num.toFixed(2)}`;
+
+  // Helper: Check Upgrades
+  const hasUpgrade = (id) => stateRef.current.unlockedUpgrades.includes(id); // For inside loops
+  const hasUpgradeUI = (id) => unlockedUpgrades.includes(id); // For UI rendering
+
+  // --- LOGIC: WEATHER ---
+  const generateWeather = () => {
+    const chance = Math.random();
+    if (chance < 0.5) return WEATHER_TYPES[0]; // 50% Sunny
+    if (chance < 0.7) return WEATHER_TYPES[1]; // 20% Hot
+    if (chance < 0.9) return WEATHER_TYPES[2]; // 20% Cloudy
+    return WEATHER_TYPES[3]; // 10% Rainy
+  };
+
+  // --- LOGIC: SHOPPING ---
+  const getDiscountMultiplier = () => {
+    let mult = 1;
+    if (hasUpgradeUI('bulk')) mult -= 0.10;
+    if (hasUpgradeUI('wholesaler')) mult -= 0.20;
+    return mult;
+  };
+
+  const buyItem = (item) => {
+    const discount = getDiscountMultiplier();
+    const cost = BASE_PRICES[item] * discount;
+    const amount = BATCH_SIZES[item];
+    if (money >= cost) {
+      setMoney(m => m - cost);
+      setInventory(prev => ({ ...prev, [item]: prev[item] + amount }));
+    }
+  };
+
+  const buyUpgrade = (upgrade) => {
+    if (money >= upgrade.cost && !unlockedUpgrades.includes(upgrade.id)) {
+      setMoney(m => m - upgrade.cost);
+      setUnlockedUpgrades(prev => [...prev, upgrade.id]);
+    }
+  };
+
+  // --- LOGIC: SIMULATION ---
+  useEffect(() => {
+    let interval;
+    if (phase === 'active') {
+      interval = setInterval(() => {
+        setSimTime(prev => {
+          if (prev >= 100) {
+            endDay();
+            return 100;
+          }
+          attemptSale();
+          return prev + 1;
+        });
+      }, 50); // Speed of simulation
+    }
+    return () => clearInterval(interval);
+  }, [phase]);
+
+  const makePitcher = () => {
+    // FIX: Read from ref to ensure we check current inventory
+    const { inventory, recipe } = stateRef.current;
+    if (inventory.lemons >= recipe.lemonsPerPitcher && inventory.sugar >= recipe.sugarPerPitcher) {
+      setInventory(prev => ({
+        ...prev,
+        lemons: prev.lemons - recipe.lemonsPerPitcher,
+        sugar: prev.sugar - recipe.sugarPerPitcher
+      }));
+      setPitcherLeft(10); // 1 pitcher = 10 cups
+      return true;
+    }
+    return false;
+  };
+
+  const attemptSale = () => {
+    // FIX: Read from ref to ensure we use the absolute latest game state
+    const { inventory, recipe, pricePerCup, weather, pitcherLeft, unlockedUpgrades } = stateRef.current;
+
+    const checkUpgrade = (id) => unlockedUpgrades.includes(id);
+
+    // 1. Determine if a customer walks by
+    const baseChance = 0.3;
+    const weatherMod = weather.multiplier;
+    const walkByChance = baseChance * weatherMod;
+    
+    if (Math.random() > walkByChance) return; // No customer this tick
+
+    setDailyStats(prev => ({ ...prev, customers: prev.customers + 1 }));
+
+    // 2. Customer evaluates price
+    let willingMult = 1.0;
+    if (checkUpgrade('sign')) willingMult += 0.10;
+    if (checkUpgrade('mascot')) willingMult += 0.15;
+    if (checkUpgrade('radio')) willingMult += 0.20;
+    if (checkUpgrade('influencer')) willingMult += 0.25;
+    if (checkUpgrade('superbowl')) willingMult += 0.50;
+
+    const maxPriceWilling = (0.75 * weatherMod) * willingMult; 
+    
+    if (pricePerCup > maxPriceWilling + (Math.random() * 0.2)) {
+      addFeedback("Too expensive!", "text-red-500");
+      setDailyStats(prev => ({ ...prev, missed: prev.missed + 1 }));
+      return;
+    }
+
+    // 3. Customer evaluates quality
+    // Random preference variation
+    const sweetPref = 4 + (Math.random() * 2 - 1);
+    const sourPref = 4 + (Math.random() * 2 - 1);
+    
+    let satisfaction = 0;
+    
+    // Quality Upgrades Effects
+    const tolerateSour = checkUpgrade('organic');
+    const tolerateSweet = checkUpgrade('premium_sugar');
+    const perfectSat = checkUpgrade('secret');
+    const betterFilter = checkUpgrade('filter');
+
+    if (betterFilter) satisfaction += 0.5;
+
+    // Taste logic
+    if (recipe.sugarPerPitcher > sweetPref + 2) { 
+        if (!tolerateSweet) { addFeedback("Too sweet", "text-orange-500"); satisfaction -= 1; }
+    } else if (recipe.sugarPerPitcher < sweetPref - 2) { 
+        if (!tolerateSweet) { addFeedback("Not sweet enough", "text-orange-500"); satisfaction -= 1; }
+    }
+    
+    if (recipe.lemonsPerPitcher > sourPref + 2) { 
+        if (!tolerateSour) { addFeedback("Too sour!", "text-green-600"); satisfaction -= 1; }
+    } else if (recipe.lemonsPerPitcher < sourPref - 2) { 
+        addFeedback("Watery...", "text-blue-400"); satisfaction -= 2; 
+    }
+
+    // Ice logic
+    if (recipe.icePerCup < 1) { addFeedback("Warm...", "text-red-400"); satisfaction -= 2; }
+    else if (recipe.icePerCup > 5) { addFeedback("Too much ice!", "text-blue-300"); satisfaction -= 1; }
+    else { satisfaction += 1; }
+
+    if (perfectSat) satisfaction = 5; // Secret formula always pleases
+
+    // Final Buy Decision
+    if (satisfaction < -1) {
+      setDailyStats(prev => ({ ...prev, missed: prev.missed + 1 }));
+      return; 
+    }
+
+    // 4. Try to Serve
+    if (inventory.cups < 1) {
+      addFeedback("Sold out of cups!", "text-red-600 font-bold");
+      setDailyStats(prev => ({ ...prev, missed: prev.missed + 1 }));
+      return;
+    }
+
+    // Magic Ice Upgrade
+    const iceCost = checkUpgrade('magic_ice') ? Math.max(1, recipe.icePerCup - 1) : recipe.icePerCup;
+
+    if (inventory.ice < iceCost) {
+        addFeedback("Out of ice!", "text-red-600 font-bold");
+        setDailyStats(prev => ({ ...prev, missed: prev.missed + 1 }));
+        return;
+    }
+
+    // Check pitcher
+    let currentPitcher = pitcherLeft;
+    if (currentPitcher <= 0) {
+      if (!makePitcher()) {
+        addFeedback("Sold out of lemonade!", "text-red-600 font-bold");
+        setDailyStats(prev => ({ ...prev, missed: prev.missed + 1 }));
+        return;
+      }
+      currentPitcher = 10;
+    }
+
+    // SUCCESSFUL SALE
+    setInventory(prev => ({
+        ...prev,
+        cups: prev.cups - 1,
+        ice: prev.ice - iceCost
+    }));
+    setPitcherLeft(currentPitcher - 1);
+    
+    // Tip Logic
+    let tipAmount = 0;
+    if (checkUpgrade('tip_jar') && Math.random() < 0.1) {
+        tipAmount = 0.50;
+        addFeedback("Tipped $0.50!", "text-yellow-600 font-bold");
+    }
+
+    setMoney(m => m + pricePerCup + tipAmount);
+    setDailyStats(prev => ({
+        ...prev,
+        sold: prev.sold + 1,
+        revenue: prev.revenue + pricePerCup + tipAmount,
+        tips: prev.tips + tipAmount
+    }));
+    
+    if (satisfaction > 0) addFeedback("Delicious!", "text-green-500 font-bold");
+    else if (tipAmount === 0) addFeedback("It's okay.", "text-gray-500");
+  };
+
+  const addFeedback = (text, color) => {
+    setDailyStats(prev => {
+      const newFeedback = [{text, color, id: Date.now() + Math.random()}, ...prev.feedback].slice(0, 4);
+      return { ...prev, feedback: newFeedback };
+    });
+  };
+
+  const endDay = () => {
+    setPhase('evening');
+    
+    // Sponsorship Money
+    let sponsorMoney = 0;
+    if (hasUpgradeUI('sponsor_local')) sponsorMoney += 10;
+    if (hasUpgradeUI('sponsor_corp')) sponsorMoney += 50;
+    
+    if (sponsorMoney > 0) {
+        setMoney(m => m + sponsorMoney);
+    }
+
+    // Melt ice at end of day
+    setInventory(prev => ({ ...prev, ice: 0 }));
+  };
+
+  const startNextDay = () => {
+    if (day >= MAX_DAYS) {
+        setPhase('victory');
+        return;
+    }
+    if (money < 2 && inventory.cups < 10) {
+        // Simple bankruptcy check: No money and no stock
+        setPhase('bankruptcy');
+        return;
+    }
+
+    setDay(d => d + 1);
+    setWeather(generateWeather());
+    setDailyStats({ customers: 0, sold: 0, revenue: 0, missed: 0, tips: 0, feedback: [] });
+    setSimTime(0);
+    setPitcherLeft(0);
+    setPhase('morning');
+  };
+
+  // --- RENDER HELPERS ---
+  const InventoryCard = ({ label, count, icon, color }) => (
+    <div className={`flex flex-col items-center p-3 bg-white rounded-lg shadow-sm border border-${color}-100`}>
+      <div className={`text-${color}-500 mb-1`}>{icon}</div>
+      <span className="text-xs text-gray-500 font-medium uppercase">{label}</span>
+      <span className="text-xl font-bold text-gray-800">{count}</span>
+    </div>
+  );
+
+  const StatBox = ({ icon, label, value, color }) => (
+    <div className={`flex flex-col items-start p-3 bg-white rounded-xl border-b-4 border-${color}-400 shadow-md`}>
+      <div className={`text-${color}-500 mb-1`}>{icon}</div>
+      <span className="text-xs text-gray-500 font-medium uppercase">{label}</span>
+      <span className="text-lg font-bold text-gray-800">{value}</span>
+    </div>
+  );
+
+  const InventoryStat = ({ icon, label, count, color }) => (
+    <div className="flex justify-between items-center p-2 rounded-lg bg-white shadow-sm border border-gray-100">
+      <div className="flex items-center gap-2">
+        <div className={`p-1 rounded-full bg-${color}-100 text-${color}-600`}>{icon}</div>
+        <span className="text-sm font-medium text-gray-700">{label}</span>
+      </div>
+      <span className="text-base font-bold text-gray-900">{count}</span>
+    </div>
+  );
+
+  // --- VIEWS ---
+
+  if (phase === 'morning') {
+    return (
+      <div className="min-h-screen bg-yellow-50 flex flex-col items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white rounded-2xl shadow-xl overflow-hidden">
+            <div className="bg-yellow-400 p-6 text-center">
+                <h1 className="text-3xl font-bold text-white mb-2">Day {day}</h1>
+                <div className="flex items-center justify-center gap-2 text-white/90">
+                    {weather.icon}
+                    <span className="text-lg font-medium">{weather.name}</span>
+                </div>
+            </div>
+            <div className="p-8 text-center space-y-4">
+                <p className="text-gray-600 text-lg">{weather.desc}</p>
+                <div className="bg-blue-50 p-4 rounded-xl border border-blue-100">
+                    <p className="text-sm text-blue-600 font-bold uppercase tracking-wide">Current Funds</p>
+                    <p className="text-4xl font-bold text-blue-800">{fmt(money)}</p>
+                </div>
+                
+                <div className="grid grid-cols-2 gap-3 mt-4">
+                    <button 
+                        onClick={() => setPhase('upgrades')}
+                        className="bg-purple-600 hover:bg-purple-700 text-white font-bold py-3 px-4 rounded-xl shadow-lg flex flex-col items-center justify-center gap-1 transition-transform hover:scale-105"
+                    >
+                        <Zap size={24} />
+                        Upgrades
+                    </button>
+                    <button 
+                        onClick={() => setPhase('shopping')}
+                        className="bg-green-500 hover:bg-green-600 text-white font-bold py-3 px-4 rounded-xl shadow-lg flex flex-col items-center justify-center gap-1 transition-transform hover:scale-105"
+                    >
+                        <ShoppingCart size={24} />
+                        Store
+                    </button>
+                </div>
+            </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (phase === 'upgrades') {
+    return (
+        <div className="min-h-screen bg-purple-900 p-4 pb-24 overflow-y-auto">
+            <header className="max-w-4xl mx-auto flex justify-between items-center bg-white/10 backdrop-blur p-4 rounded-xl shadow-sm mb-6 sticky top-0 z-20 border border-white/20">
+                <div className="text-white">
+                    <h2 className="text-2xl font-bold flex items-center gap-2"><Zap className="text-yellow-400"/> Skill Tree</h2>
+                </div>
+                <div className="bg-green-500 text-white px-4 py-2 rounded-full font-bold font-mono border-2 border-green-400 shadow-lg">
+                    {fmt(money)}
+                </div>
+            </header>
+
+            <div className="max-w-4xl mx-auto grid grid-cols-1 md:grid-cols-3 gap-6">
+                
+                {['marketing', 'quality', 'efficiency'].map(type => {
+                    const typeTitle = type.charAt(0).toUpperCase() + type.slice(1);
+                    const color = type === 'marketing' ? 'blue' : type === 'quality' ? 'pink' : 'orange';
+                    const icon = type === 'marketing' ? <Megaphone/> : type === 'quality' ? <Award/> : <TrendingUp/>;
+                    
+                    return (
+                        <div key={type} className="bg-gray-800/50 rounded-2xl p-4 border border-gray-700">
+                            <h3 className={`text-${color}-400 font-bold text-xl mb-4 flex items-center gap-2 border-b border-gray-700 pb-2`}>
+                                {icon} {typeTitle}
+                            </h3>
+                            <div className="space-y-6 relative">
+                                {/* Vertical line connecting nodes */}
+                                <div className="absolute left-6 top-4 bottom-4 w-1 bg-gray-700 -z-10"></div>
+
+                                {UPGRADE_TREE.filter(u => u.type === type).map(u => {
+                                    const isUnlocked = unlockedUpgrades.includes(u.id);
+                                    const parentUnlocked = u.parent === null || unlockedUpgrades.includes(u.parent);
+                                    const canBuy = parentUnlocked && !isUnlocked && money >= u.cost;
+                                    
+                                    return (
+                                        <div key={u.id} className="relative pl-14">
+                                            {/* Node connector */}
+                                            <div className={`absolute left-4 top-1/2 -translate-y-1/2 w-8 h-1 ${isUnlocked ? `bg-${color}-500` : 'bg-gray-700'}`}></div>
+                                            
+                                            <button 
+                                                onClick={() => canBuy && buyUpgrade(u)}
+                                                disabled={!canBuy && !isUnlocked}
+                                                className={`
+                                                    w-full text-left p-3 rounded-xl border-2 transition-all relative overflow-hidden group
+                                                    ${isUnlocked 
+                                                        ? `bg-${color}-900/40 border-${color}-500 text-white` 
+                                                        : canBuy 
+                                                            ? 'bg-gray-800 border-white/50 text-white hover:bg-gray-700 hover:scale-105 cursor-pointer' 
+                                                            : 'bg-gray-900 border-gray-700 text-gray-500 opacity-70 cursor-not-allowed'}
+                                                `}
+                                            >
+                                                <div className="flex justify-between items-start mb-1">
+                                                    <span className="font-bold text-sm">{u.name}</span>
+                                                    {isUnlocked ? <Unlock size={14} className={`text-${color}-400`}/> : <Lock size={14}/>}
+                                                </div>
+                                                <p className="text-xs text-gray-300 mb-2 leading-tight min-h-[2.5em]">{u.desc}</p>
+                                                
+                                                {isUnlocked ? (
+                                                    <div className={`text-xs font-bold text-${color}-400 bg-${color}-900/50 inline-block px-2 py-1 rounded`}>OWNED</div>
+                                                ) : (
+                                                    <div className="flex justify-between items-center w-full">
+                                                        {!parentUnlocked && <span className="text-[10px] text-red-500 font-bold">Requires {UPGRADE_TREE.find(p => p.id === u.parent).name}</span>}
+                                                        <div className={`text-sm font-mono font-bold ${canBuy ? 'text-green-400' : 'text-gray-600'}`}>
+                                                            {fmt(u.cost)}
+                                                        </div>
+                                                    </div>
+                                                )}
+                                            </button>
+                                        </div>
+                                    )
+                                })}
+                            </div>
+                        </div>
+                    );
+                })}
+            </div>
+
+            <button 
+                onClick={() => setPhase('morning')}
+                className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-white text-purple-900 font-bold py-3 px-8 rounded-full shadow-2xl hover:bg-gray-100 transition-colors z-50 flex items-center gap-2"
+            >
+                Return to Menu
+            </button>
+        </div>
+    );
+  }
+
+  if (phase === 'shopping') {
+    const discount = getDiscountMultiplier();
+    
+    return (
+      <div className="min-h-screen bg-gray-50 p-4 pb-24">
+        <div className="max-w-2xl mx-auto space-y-6">
+            <header className="flex justify-between items-center bg-white p-4 rounded-xl shadow-sm sticky top-0 z-10">
+                <div>
+                    <h2 className="text-xl font-bold text-gray-800">Supply Store</h2>
+                    <p className="text-sm text-gray-500">
+                        {discount < 1 ? <span className="text-green-600 font-bold">{(1 - discount).toFixed(1) * 100}% Discount Active!</span> : 'Stock up for the day'}
+                    </p>
+                </div>
+                <div className="bg-green-100 text-green-700 px-4 py-2 rounded-full font-bold font-mono">
+                    {fmt(money)}
+                </div>
+            </header>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* Inventory Display */}
+                <div className="bg-white p-4 rounded-xl shadow-sm md:col-span-2">
+                    <h3 className="text-sm font-bold text-gray-400 uppercase mb-3">Your Inventory</h3>
+                    <div className="grid grid-cols-4 gap-2">
+                        <InventoryCard label="Lemons" count={inventory.lemons} icon={<div className="w-6 h-6 rounded-full bg-yellow-400"/>} color="yellow" />
+                        <InventoryCard label="Sugar" count={inventory.sugar} icon={<div className="w-6 h-6 rounded bg-gray-200"/>} color="gray" />
+                        <InventoryCard label="Ice" count={inventory.ice} icon={<div className="w-6 h-6 rounded bg-blue-200 rotate-45"/>} color="blue" />
+                        <InventoryCard label="Cups" count={inventory.cups} icon={<div className="w-6 h-6 border-b-2 border-l-2 border-r-2 border-red-400 rounded-b-lg"/>} color="red" />
+                    </div>
+                </div>
+
+                {/* Shop Items */}
+                {[
+                    { id: 'lemons', name: 'Lemons', amount: 10, icon: '🍋' },
+                    { id: 'sugar', name: 'Sugar', amount: 10, icon: '⬜' },
+                    { id: 'ice', name: 'Ice', amount: 50, icon: '🧊' },
+                    { id: 'cups', name: 'Cups', amount: 25, icon: '🥤' }
+                ].map(item => {
+                    const price = BASE_PRICES[item.id] * discount;
+                    return (
+                        <button 
+                            key={item.id}
+                            onClick={() => buyItem(item.id)}
+                            disabled={money < price}
+                            className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex items-center justify-between hover:border-yellow-400 transition-colors disabled:opacity-50 disabled:cursor-not-allowed group"
+                        >
+                            <div className="flex items-center gap-3">
+                                <span className="text-2xl group-hover:scale-110 transition-transform">{item.icon}</span>
+                                <div className="text-left">
+                                    <p className="font-bold text-gray-800">{item.amount} {item.name}</p>
+                                    <div className="flex gap-2 items-center">
+                                        <p className="text-xs font-bold text-gray-700">{fmt(price)}</p>
+                                        {discount < 1 && <span className="text-[10px] text-gray-400 line-through">{fmt(BASE_PRICES[item.id])}</span>}
+                                    </div>
+                                </div>
+                            </div>
+                            <div className="bg-blue-50 text-blue-600 px-3 py-1 rounded-full text-sm font-bold group-hover:bg-blue-100">
+                                Buy
+                            </div>
+                        </button>
+                    )
+                })}
+            </div>
+
+            <button 
+                onClick={() => setPhase('planning')}
+                className="w-full bg-yellow-500 hover:bg-yellow-600 text-white font-bold py-4 rounded-xl shadow-lg flex items-center justify-center gap-2 fixed bottom-4 left-4 right-4 max-w-2xl mx-auto"
+                style={{width: 'calc(100% - 2rem)'}}
+            >
+                Next: Kitchen & Pricing <Play size={20} />
+            </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (phase === 'planning') {
+    let willingMult = 1.0;
+    if (hasUpgradeUI('sign')) willingMult += 0.10;
+    if (hasUpgradeUI('mascot')) willingMult += 0.15;
+    if (hasUpgradeUI('radio')) willingMult += 0.20;
+    if (hasUpgradeUI('influencer')) willingMult += 0.25;
+    if (hasUpgradeUI('superbowl')) willingMult += 0.50;
+
+    const estimatedWillingness = (0.75 * weather.multiplier) * willingMult;
+
+    return (
+      <div className="min-h-screen bg-indigo-50 p-4 pb-24">
+        <div className="max-w-2xl mx-auto space-y-6">
+            <header className="bg-white p-4 rounded-xl shadow-sm">
+                <h2 className="text-xl font-bold text-gray-800">Kitchen Prep</h2>
+                <p className="text-sm text-gray-500">Perfect your recipe for the weather</p>
+                <div className="mt-2 flex items-center gap-2 text-sm text-indigo-600 bg-indigo-50 p-2 rounded-lg">
+                    {weather.icon} <span className="font-medium">Forecast: {weather.name} ({weather.desc})</span>
+                </div>
+            </header>
+
+            {/* NEW: Market Tip Helper */}
+            <div className="bg-blue-50 border border-blue-200 p-4 rounded-xl flex items-start gap-3">
+                <AlertCircle className="text-blue-500 shrink-0 mt-1" size={20} />
+                <div className="text-sm text-blue-800">
+                    <p className="font-bold">Market Tip:</p>
+                    <p>
+                        Based on weather {willingMult > 1 ? 'and your Marketing' : ''}, customers should pay around 
+                        <strong> {fmt(estimatedWillingness)}</strong> per cup.
+                    </p>
+                </div>
+            </div>
+
+            <div className="bg-white p-6 rounded-xl shadow-sm space-y-8">
+                {/* Recipe Sliders */}
+                <div className="space-y-4">
+                    <div className="flex justify-between items-end">
+                        <label className="font-bold text-gray-700 flex items-center gap-2">🍋 Lemons <span className="text-xs font-normal text-gray-400">(Sourness)</span></label>
+                        <span className="font-mono bg-gray-100 px-2 py-1 rounded">{recipe.lemonsPerPitcher} per pitcher</span>
+                    </div>
+                    <input 
+                        type="range" min="1" max="10" step="1" 
+                        value={recipe.lemonsPerPitcher}
+                        onChange={(e) => setRecipe({...recipe, lemonsPerPitcher: parseInt(e.target.value)})}
+                        className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-yellow-400"
+                    />
+                </div>
+
+                <div className="space-y-4">
+                    <div className="flex justify-between items-end">
+                        <label className="font-bold text-gray-700 flex items-center gap-2">⬜ Sugar <span className="text-xs font-normal text-gray-400">(Sweetness)</span></label>
+                        <span className="font-mono bg-gray-100 px-2 py-1 rounded">{recipe.sugarPerPitcher} per pitcher</span>
+                    </div>
+                    <input 
+                        type="range" min="1" max="10" step="1" 
+                        value={recipe.sugarPerPitcher}
+                        onChange={(e) => setRecipe({...recipe, sugarPerPitcher: parseInt(e.target.value)})}
+                        className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-gray-400"
+                    />
+                </div>
+
+                <div className="space-y-4">
+                    <div className="flex justify-between items-end">
+                        <label className="font-bold text-gray-700 flex items-center gap-2">
+                            🧊 Ice <span className="text-xs font-normal text-gray-400">(Cooling)</span>
+                            {hasUpgradeUI('magic_ice') && <span className="text-[10px] ml-1 bg-blue-100 text-blue-700 px-1 rounded">Magic Ice Active</span>}
+                        </label>
+                        <span className="font-mono bg-gray-100 px-2 py-1 rounded">{recipe.icePerCup} cubes per cup</span>
+                    </div>
+                    <input 
+                        type="range" min="0" max="10" step="1" 
+                        value={recipe.icePerCup}
+                        onChange={(e) => setRecipe({...recipe, icePerCup: parseInt(e.target.value)})}
+                        className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-blue-400"
+                    />
+                </div>
+
+                <div className="h-px bg-gray-100 my-6"></div>
+
+                {/* Price Slider */}
+                <div className="space-y-4">
+                    <div className="flex justify-between items-end">
+                        <label className="font-bold text-green-700 text-lg flex items-center gap-2"><DollarSign size={20}/> Price per Cup</label>
+                        <span className="font-mono bg-green-100 text-green-800 font-bold px-3 py-1 rounded-lg text-lg">{fmt(pricePerCup)}</span>
+                    </div>
+                    <input 
+                        type="range" min="0.05" max="5.00" step="0.05" 
+                        value={pricePerCup}
+                        onChange={(e) => setPricePerCup(parseFloat(e.target.value))}
+                        className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-green-600"
+                    />
+                    <p className="text-xs text-gray-400 text-center">Lower prices attract more customers, but earn less profit.</p>
+                </div>
+            </div>
+
+            <button 
+                onClick={() => setPhase('active')}
+                className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-4 rounded-xl shadow-lg flex items-center justify-center gap-2 fixed bottom-4 left-4 right-4 max-w-2xl mx-auto"
+                style={{width: 'calc(100% - 2rem)'}}
+            >
+                Open for Business! <Play size={20} />
+            </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (phase === 'active') {
+    return (
+      <div className="min-h-screen bg-sky-300 flex flex-col relative overflow-hidden">
+        {/* Sky / Sun */}
+        <div className="absolute top-4 right-4 animate-pulse">
+            {weather.icon}
+        </div>
+        
+        {/* Main Content Area */}
+        <div className="p-4 flex-grow flex flex-col gap-4 max-w-4xl mx-auto w-full">
+            {/* Header & Progress */}
+            <div className="bg-white/90 backdrop-blur-sm p-3 rounded-xl shadow-lg border border-white">
+                <div className="flex justify-between items-center mb-2">
+                    <h1 className="text-xl font-extrabold text-blue-900">Day {day}</h1>
+                    <div className="flex items-center space-x-4">
+                        <span className="text-sm font-semibold text-gray-600">Money: <span className="text-green-600 font-extrabold">{fmt(money)}</span></span>
+                        <span className="text-sm font-semibold text-gray-600">Price: <span className="text-blue-600 font-extrabold">{fmt(pricePerCup)}</span></span>
+                    </div>
+                </div>
+                {/* Progress Bar */}
+                <div className="w-full bg-gray-200 rounded-full h-2.5">
+                    <div 
+                        className="bg-yellow-500 h-2.5 rounded-full transition-all duration-100" 
+                        style={{ width: `${simTime}%` }}
+                    ></div>
+                </div>
+                <p className="text-right text-xs text-gray-500 mt-1">{simTime}% Day Complete</p>
+            </div>
+
+            {/* Simulation Area */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 flex-grow">
+                {/* Stats Panel (Col 1/2) */}
+                <div className="md:col-span-2 bg-white/70 backdrop-blur p-4 rounded-xl shadow-inner space-y-4 h-full">
+                    <h3 className="text-lg font-bold text-gray-800 border-b pb-2">Live Performance</h3>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        <StatBox icon={<GlassWater/>} label="Cups Sold" value={dailyStats.sold} color="blue" />
+                        <StatBox icon={<DollarSign/>} label="Revenue" value={fmt(dailyStats.revenue)} color="green" />
+                        <StatBox icon={<TrendingDown/>} label="Missed Sales" value={dailyStats.missed} color="red" />
+                        <StatBox icon={<Coffee/>} label="Pitcher Left" value={`${pitcherLeft}/10`} color="yellow" />
+                    </div>
+
+                    {/* Live Feedback */}
+                    <div className="mt-4">
+                        <h4 className="text-sm font-semibold text-gray-600 mb-1">Live Customer Feedback:</h4>
+                        <div className="bg-gray-100 p-3 rounded-lg h-32 overflow-y-auto space-y-1">
+                            {dailyStats.feedback.length > 0 ? (
+                                dailyStats.feedback.map(f => (
+                                    <div key={f.id} className={`text-xs font-medium ${f.color}`}>
+                                        🗣️ {f.text}
+                                    </div>
+                                ))
+                            ) : (
+                                <p className="text-xs text-gray-400">Waiting for customers...</p>
+                            )}
+                        </div>
+                    </div>
+                    </div>
+
+                    {/* Inventory Panel (Col 3) */}
+                    <div className="md:col-span-1 bg-white/70 backdrop-blur p-4 rounded-xl shadow-inner space-y-3">
+                        <h3 className="text-lg font-bold text-gray-800 border-b pb-2">Remaining Stock</h3>
+                        <InventoryStat icon={<div className="w-4 h-4 rounded-full bg-yellow-400"/>} label="Lemons" count={inventory.lemons} color="yellow" />
+                        <InventoryStat icon={<div className="w-4 h-4 rounded bg-gray-200"/>} label="Sugar" count={inventory.sugar} color="gray" />
+                        <InventoryStat icon={<div className="w-4 h-4 rounded bg-blue-200 rotate-45"/>} label="Ice Cubes" count={inventory.ice} color="blue" />
+                        <InventoryStat icon={<div className="w-4 h-4 border-b-2 border-l-2 border-r-2 border-red-400 rounded-b-lg"/>} label="Cups" count={inventory.cups} color="red" />
+                    </div>
+                </div>
+            </div>
+          </div>
+    );
+  }
+
+  if (phase === 'evening') {
+    const startMoney = money - dailyStats.revenue + dailyStats.tips;
+    const sponsorship = hasUpgradeUI('sponsor_local') ? 10.00 : 0.00 + (hasUpgradeUI('sponsor_corp') ? 50.00 : 0.00);
+
+    return (
+      <div className="min-h-screen bg-gray-800 flex flex-col items-center justify-center p-4">
+        <div className="max-w-xl w-full bg-white rounded-2xl shadow-xl overflow-hidden">
+            <div className="bg-blue-600 p-6 text-center text-white">
+                <h1 className="text-3xl font-extrabold mb-1">Day {day} Report</h1>
+                <p className="text-lg font-medium">{weather.name} Weather</p>
+            </div>
+            <div className="p-6 space-y-6">
+                <h2 className="text-2xl font-bold text-gray-700">Daily Results</h2>
+                <div className="grid grid-cols-2 gap-4">
+                    <StatBox icon={<GlassWater/>} label="Cups Sold" value={dailyStats.sold} color="green" />
+                    <StatBox icon={<TrendingDown/>} label="Missed Sales" value={dailyStats.missed} color="red" />
+                    <StatBox icon={<DollarSign/>} label="Gross Revenue" value={fmt(dailyStats.revenue - dailyStats.tips)} color="green" />
+                    <StatBox icon={<ArrowUpCircle/>} label="Tips Earned" value={fmt(dailyStats.tips)} color="yellow" />
+                </div>
+
+                <div className="bg-gray-50 p-4 rounded-xl space-y-2">
+                    <h3 className="font-bold text-gray-700 border-b pb-1">Financial Summary</h3>
+                    <div className="flex justify-between text-sm">
+                        <span>Starting Funds:</span>
+                        <span className="font-mono">{fmt(startMoney)}</span>
+                    </div>
+                    <div className="flex justify-between text-sm text-green-700 font-bold">
+                        <span>Total Daily Income:</span>
+                        <span className="font-mono">{fmt(dailyStats.revenue + sponsorship)}</span>
+                    </div>
+                    {sponsorship > 0 && (
+                        <div className="flex justify-between text-xs text-green-500">
+                            <span>(Sponsorship Income)</span>
+                            <span className="font-mono">+{fmt(sponsorship)}</span>
+                        </div>
+                    )}
+                </div>
+
+                <div className="text-center">
+                    <p className="text-lg font-bold text-gray-800">New Total Funds:</p>
+                    <p className="text-5xl font-extrabold text-green-600 mt-1">{fmt(money)}</p>
+                </div>
+
+                <button 
+                    onClick={startNextDay}
+                    className="w-full bg-blue-500 hover:bg-blue-600 text-white font-bold py-3 rounded-xl shadow-lg flex items-center justify-center gap-2 transition-transform hover:scale-[1.02]"
+                >
+                    {day < MAX_DAYS ? `Proceed to Day ${day + 1}` : 'View Final Score'} <ArrowUpCircle size={20} />
+                </button>
+            </div>
+        </div>
+      </div>
+    );
+  }
+  
+  if (phase === 'bankruptcy') {
+    return (
+      <div className="min-h-screen bg-red-100 flex flex-col items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white rounded-2xl shadow-xl p-8 text-center border-4 border-red-500">
+            <XCircle size={64} className="text-red-500 mx-auto mb-4"/>
+            <h1 className="text-4xl font-extrabold text-red-700 mb-4">GAME OVER</h1>
+            <p className="text-lg text-gray-600 mb-6">
+                You ran out of funds and stock. The Lemonade Stand Dream is paused.
+            </p>
+            <p className="text-sm text-gray-500 mb-6">
+                Final Day Reached: Day {day}
+            </p>
+            <button 
+                onClick={() => window.location.reload()}
+                className="w-full bg-red-500 hover:bg-red-600 text-white font-bold py-3 rounded-xl shadow-lg flex items-center justify-center gap-2"
+            >
+                <RefreshCw size={20}/> Restart Game
+            </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (phase === 'victory') {
+    return (
+      <div className="min-h-screen bg-green-100 flex flex-col items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white rounded-2xl shadow-xl p-8 text-center border-4 border-green-500">
+            <Award size={64} className="text-yellow-500 mx-auto mb-4 animate-bounce"/>
+            <h1 className="text-4xl font-extrabold text-green-700 mb-4">VICTORY!</h1>
+            <p className="text-lg text-gray-600 mb-6">
+                You successfully ran your lemonade stand for {MAX_DAYS} days!
+            </p>
+            <div className="mb-6">
+                <p className="text-xl font-bold text-gray-800">Final Net Worth:</p>
+                <p className="text-5xl font-extrabold text-green-600 mt-1">{fmt(money)}</p>
+            </div>
+            <button 
+                onClick={() => window.location.reload()}
+                className="w-full bg-green-500 hover:bg-green-600 text-white font-bold py-3 rounded-xl shadow-lg flex items-center justify-center gap-2"
+            >
+                <RefreshCw size={20}/> Play Again
+            </button>
+        </div>
+      </div>
+    );
+  }
+};
+
+export default App;
